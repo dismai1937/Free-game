@@ -4,94 +4,99 @@ local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
-local SAVE_FILE = "spot_mover_test_" .. tostring(game.PlaceId) .. ".json"
-local MEM_KEY = "__SpotMoverTestSave_" .. tostring(game.PlaceId)
+local SAVE_FILE = "unit_spot_only_" .. tostring(game.PlaceId) .. ".json"
+local MEM_KEY = "__UnitSpotOnlySave_" .. tostring(game.PlaceId)
 
-local savedSpots = {} -- { { name = "Điểm 1", pos = Vector3 } }
+local savedSpots = {} -- { { name = "Chỗ 1", pos = Vector3 } }
 local currentIdx = 0
 local activeSpotPos = nil
-local isPinned = false
+local isSnappingUnit = false
 local isMenuOff = false
 
-local function getCharacterRoot()
-	local char = player.Character
-	if not char then return nil, nil end
-	local hrp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
-	return char, hrp
+local function getCharacterModel()
+	return player.Character
 end
 
-local function findPlacementPreview()
-	local char = player.Character
+-- Tìm model/part preview hoặc vùng đặt của tháp đang hiện trên sân
+local function findUnitPreview()
+	local char = getCharacterModel()
+	local bestObj = nil
+	local bestScore = 0
+
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj ~= char and (obj:IsA("Model") or obj:IsA("BasePart")) then
 			local low = string.lower(obj.Name)
-			local isPreviewName = string.find(low, "preview", 1, true)
-				or string.find(low, "ghost", 1, true)
-				or string.find(low, "placement", 1, true)
-				or string.find(low, "range", 1, true)
-			if isPreviewName or obj:GetAttribute("IsPreview") == true then
+			local score = 0
+
+			if obj:GetAttribute("IsPreview") == true or obj:GetAttribute("Preview") == true then
+				score += 10
+			end
+			if string.find(low, "preview", 1, true) or string.find(low, "ghost", 1, true) then
+				score += 8
+			end
+			if string.find(low, "placement", 1, true) or string.find(low, "place", 1, true) then
+				score += 6
+			end
+			if string.find(low, "range", 1, true) or string.find(low, "tower", 1, true) or string.find(low, "unit", 1, true) then
+				score += 2
+			end
+
+			-- Bỏ qua chính nhân vật hoặc phụ kiện nhân vật
+			if char and obj:IsDescendantOf(char) then
+				score = 0
+			end
+
+			if score > bestScore then
 				if obj:IsA("Model") then
 					local piv = obj:GetPivot()
-					if piv.Position.Magnitude > 0 then
-						return obj, piv.Position
+					if piv.Position.Magnitude > 0.01 then
+						bestScore = score
+						bestObj = obj
 					end
 				elseif obj:IsA("BasePart") then
-					return obj, obj.Position
+					if obj.Position.Magnitude > 0.01 then
+						bestScore = score
+						bestObj = obj
+					end
 				end
 			end
 		end
 	end
-	return nil, nil
+
+	return bestObj
 end
 
-local function getCurrentSpotPos()
-	local _, previewPos = findPlacementPreview()
-	if previewPos then
-		return previewPos, "Preview"
+local function getPreviewPos(obj)
+	if not obj then return nil end
+	if obj:IsA("Model") then
+		return obj:GetPivot().Position
+	elseif obj:IsA("BasePart") then
+		return obj.Position
 	end
-	local _, hrp = getCharacterRoot()
-	if hrp then
-		return hrp.Position, "Char"
-	end
-	return nil, nil
+	return nil
 end
 
-local function moveSpotOnly(targetPos)
+local function moveUnitPreviewToPos(targetPos)
 	if not targetPos then return false, "Chưa có tọa độ" end
-
-	local previewObj = findPlacementPreview()
-	if previewObj then
-		local ok = pcall(function()
-			if previewObj:IsA("Model") then
-				local curRot = previewObj:GetPivot().Rotation
-				previewObj:PivotTo(CFrame.new(targetPos) * curRot)
-			elseif previewObj:IsA("BasePart") then
-				previewObj.CFrame = CFrame.new(targetPos) * previewObj.CFrame.Rotation
-			end
-		end)
-		if ok then
-			return true, "Đã đưa Preview"
-		end
+	local obj = findUnitPreview()
+	if not obj then
+		return false, "Chưa thấy preview tháp"
 	end
 
-	local char, hrp = getCharacterRoot()
-	if char and hrp then
-		local ok = pcall(function()
-			local standCF = CFrame.new(targetPos.X, targetPos.Y + 2.5, targetPos.Z)
-			if char.PrimaryPart then
-				char:PivotTo(standCF)
-			else
-				hrp.CFrame = standCF
-			end
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
-		if ok then
-			return true, "Đã đưa Nhân Vật"
+	local ok = pcall(function()
+		if obj:IsA("Model") then
+			local rot = obj:GetPivot().Rotation
+			obj:PivotTo(CFrame.new(targetPos) * rot)
+		elseif obj:IsA("BasePart") then
+			local rot = obj.CFrame.Rotation
+			obj.CFrame = CFrame.new(targetPos) * rot
 		end
-	end
+	end)
 
-	return false, "Không tìm thấy mục tiêu"
+	if ok then
+		return true, "Đưa " .. obj.Name .. " tới chỗ"
+	end
+	return false, "Không di chuyển được preview"
 end
 
 local function serializeVec3(v)
@@ -124,7 +129,7 @@ local function saveData()
 	for i, item in ipairs(savedSpots) do
 		if item and item.pos then
 			table.insert(arr, {
-				name = tostring(item.name or ("Điểm " .. tostring(i))),
+				name = tostring(item.name or ("Chỗ " .. tostring(i))),
 				pos = serializeVec3(item.pos)
 			})
 		end
@@ -134,7 +139,7 @@ local function saveData()
 		spots = arr,
 		currentIdx = currentIdx,
 		activeSpotPos = serializeVec3(activeSpotPos),
-		isPinned = isPinned,
+		isSnappingUnit = isSnappingUnit,
 		isMenuOff = isMenuOff
 	}
 
@@ -167,7 +172,7 @@ local function loadData()
 	if type(decoded) ~= "table" then return end
 
 	if type(decoded.isMenuOff) == "boolean" then isMenuOff = decoded.isMenuOff end
-	if type(decoded.isPinned) == "boolean" then isPinned = decoded.isPinned end
+	if type(decoded.isSnappingUnit) == "boolean" then isSnappingUnit = decoded.isSnappingUnit end
 	activeSpotPos = deserializeVec3(decoded.activeSpotPos)
 
 	savedSpots = {}
@@ -176,7 +181,7 @@ local function loadData()
 			local v = deserializeVec3(item.pos)
 			if v then
 				table.insert(savedSpots, {
-					name = tostring(item.name or ("Điểm " .. tostring(i))),
+					name = tostring(item.name or ("Chỗ " .. tostring(i))),
 					pos = v
 				})
 			end
@@ -193,12 +198,12 @@ end
 loadData()
 
 local pg = player:WaitForChild("PlayerGui")
-if pg:FindFirstChild("SpotMoverTestGui") then
-	pg.SpotMoverTestGui:Destroy()
+if pg:FindFirstChild("UnitSpotOnlyGui") then
+	pg.UnitSpotOnlyGui:Destroy()
 end
 
 local sg = Instance.new("ScreenGui")
-sg.Name = "SpotMoverTestGui"
+sg.Name = "UnitSpotOnlyGui"
 sg.ResetOnSpawn = false
 sg.Parent = pg
 
@@ -228,11 +233,11 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -66, 0, 22)
 title.Position = UDim2.new(0, 8, 0, 6)
 title.BackgroundTransparency = 1
-title.TextColor3 = Color3.fromRGB(145, 225, 195)
+title.TextColor3 = Color3.fromRGB(130, 215, 255)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 12
 title.TextXAlignment = Enum.TextXAlignment.Left
-title.Text = "Test Đưa Điểm Đặt (Tự Bấm Đặt)"
+title.Text = "Kéo Đơn Vị Tới Chỗ (Tự Bấm Đặt)"
 title.Parent = frame
 
 local offBtn = Instance.new("TextButton")
@@ -255,8 +260,8 @@ statusLabel.TextSize = 11
 statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Text = activeSpotPos
-	and string.format(" Điểm: %.1f, %.1f, %.1f", activeSpotPos.X, activeSpotPos.Y, activeSpotPos.Z)
-	or " Chưa ghi điểm đặt"
+	and string.format(" Chỗ: %.1f, %.1f, %.1f", activeSpotPos.X, activeSpotPos.Y, activeSpotPos.Z)
+	or " Chưa ghi chỗ đặt"
 statusLabel.Parent = frame
 
 local coordBox = Instance.new("TextBox")
@@ -268,7 +273,7 @@ coordBox.PlaceholderColor3 = Color3.fromRGB(145, 155, 175)
 coordBox.Font = Enum.Font.Code
 coordBox.TextSize = 11
 coordBox.ClearTextOnFocus = false
-coordBox.PlaceholderText = "X, Y, Z (hoặc bấm Ghi Điểm Đặt)"
+coordBox.PlaceholderText = "X, Y, Z (hoặc bấm Ghi Chỗ Đặt)"
 coordBox.Text = activeSpotPos and string.format("%.1f, %.1f, %.1f", activeSpotPos.X, activeSpotPos.Y, activeSpotPos.Z) or ""
 coordBox.Parent = frame
 
@@ -279,7 +284,7 @@ recordBtn.BackgroundColor3 = Color3.fromRGB(45, 135, 95)
 recordBtn.TextColor3 = Color3.new(1, 1, 1)
 recordBtn.Font = Enum.Font.GothamBold
 recordBtn.TextSize = 11
-recordBtn.Text = "Ghi Điểm Đặt"
+recordBtn.Text = "Ghi Chỗ Đặt"
 recordBtn.Parent = frame
 
 local moveBtn = Instance.new("TextButton")
@@ -289,18 +294,18 @@ moveBtn.BackgroundColor3 = Color3.fromRGB(65, 120, 195)
 moveBtn.TextColor3 = Color3.new(1, 1, 1)
 moveBtn.Font = Enum.Font.GothamBold
 moveBtn.TextSize = 11
-moveBtn.Text = "Đưa Điểm Đặt Tới"
+moveBtn.Text = "Đưa Đơn Vị Tới"
 moveBtn.Parent = frame
 
-local pinBtn = Instance.new("TextButton")
-pinBtn.Size = UDim2.new(0.5, -10, 0, 26)
-pinBtn.Position = UDim2.new(0, 8, 0, 130)
-pinBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 85)
-pinBtn.TextColor3 = Color3.new(1, 1, 1)
-pinBtn.Font = Enum.Font.GothamBold
-pinBtn.TextSize = 11
-pinBtn.Text = "Ghim: TẮT"
-pinBtn.Parent = frame
+local snapBtn = Instance.new("TextButton")
+snapBtn.Size = UDim2.new(0.5, -10, 0, 26)
+snapBtn.Position = UDim2.new(0, 8, 0, 130)
+snapBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 85)
+snapBtn.TextColor3 = Color3.new(1, 1, 1)
+snapBtn.Font = Enum.Font.GothamBold
+snapBtn.TextSize = 11
+snapBtn.Text = "Giữ Chỗ Đặt: TẮT"
+snapBtn.Parent = frame
 
 local prevBtn = Instance.new("TextButton")
 prevBtn.Size = UDim2.new(0.25, -6, 0, 26)
@@ -352,9 +357,9 @@ end
 offBtn.MouseButton1Click:Connect(function() applyBreaker(true) end)
 breakerSwitch.MouseButton1Click:Connect(function() applyBreaker(false) end)
 
-local function updatePinUI()
-	pinBtn.Text = isPinned and "Ghim: BẬT" or "Ghim: TẮT"
-	pinBtn.BackgroundColor3 = isPinned and Color3.fromRGB(205, 120, 30) or Color3.fromRGB(55, 65, 85)
+local function updateSnapUI()
+	snapBtn.Text = isSnappingUnit and "Giữ Chỗ Đặt: BẬT" or "Giữ Chỗ Đặt: TẮT"
+	snapBtn.BackgroundColor3 = isSnappingUnit and Color3.fromRGB(205, 120, 30) or Color3.fromRGB(55, 65, 85)
 end
 
 local rebuildList
@@ -367,8 +372,8 @@ local function selectSpot(idx)
 	if item and item.pos then
 		activeSpotPos = item.pos
 		coordBox.Text = string.format("%.1f, %.1f, %.1f", item.pos.X, item.pos.Y, item.pos.Z)
-		local _, msg = moveSpotOnly(activeSpotPos)
-		statusLabel.Text = string.format(" %s | %s", msg, item.name)
+		local _, msg = moveUnitPreviewToPos(activeSpotPos)
+		statusLabel.Text = string.format(" %s (%s)", msg, item.name)
 		saveData()
 		rebuildList()
 	end
@@ -416,8 +421,8 @@ rebuildList = function()
 			table.remove(savedSpots, i)
 			if #savedSpots == 0 then
 				currentIdx = 0
-				isPinned = false
-				updatePinUI()
+				isSnappingUnit = false
+				updateSnapUI()
 			elseif currentIdx > #savedSpots then
 				currentIdx = #savedSpots
 			end
@@ -430,20 +435,21 @@ rebuildList = function()
 end
 
 recordBtn.MouseButton1Click:Connect(function()
-	local pos, src = getCurrentSpotPos()
+	local previewObj = findUnitPreview()
+	local pos = getPreviewPos(previewObj)
 	if pos then
 		activeSpotPos = pos
 		table.insert(savedSpots, {
-			name = "Điểm " .. tostring(#savedSpots + 1),
+			name = "Chỗ " .. tostring(#savedSpots + 1),
 			pos = pos
 		})
 		currentIdx = #savedSpots
 		coordBox.Text = string.format("%.1f, %.1f, %.1f", pos.X, pos.Y, pos.Z)
-		statusLabel.Text = string.format(" Lưu (%s): %.1f, %.1f, %.1f", src or "Pos", pos.X, pos.Y, pos.Z)
+		statusLabel.Text = string.format(" Lưu (%s): %.1f, %.1f, %.1f", previewObj.Name, pos.X, pos.Y, pos.Z)
 		saveData()
 		rebuildList()
 	else
-		statusLabel.Text = " Không lấy được tọa độ hiện tại"
+		statusLabel.Text = " Hãy mở preview tháp rồi bấm Ghi Chỗ Đặt"
 	end
 end)
 
@@ -451,29 +457,29 @@ moveBtn.MouseButton1Click:Connect(function()
 	local target = parseVec3(coordBox.Text) or activeSpotPos
 	if target then
 		activeSpotPos = target
-		local _, msg = moveSpotOnly(target)
+		local _, msg = moveUnitPreviewToPos(target)
 		statusLabel.Text = string.format(" %s: %.1f, %.1f, %.1f", msg, target.X, target.Y, target.Z)
 		saveData()
 	else
-		statusLabel.Text = " Ghi điểm hoặc nhập X, Y, Z trước"
+		statusLabel.Text = " Ghi chỗ đặt hoặc nhập X, Y, Z trước"
 	end
 end)
 
-pinBtn.MouseButton1Click:Connect(function()
+snapBtn.MouseButton1Click:Connect(function()
 	local target = parseVec3(coordBox.Text) or activeSpotPos
-	if not isPinned then
+	if not isSnappingUnit then
 		if target then
 			activeSpotPos = target
-			isPinned = true
-			moveSpotOnly(target)
+			isSnappingUnit = true
+			moveUnitPreviewToPos(target)
 		else
-			statusLabel.Text = " Chưa có điểm để Ghim"
+			statusLabel.Text = " Chưa có tọa độ để Giữ Chỗ Đặt"
 			return
 		end
 	else
-		isPinned = false
+		isSnappingUnit = false
 	end
-	updatePinUI()
+	updateSnapUI()
 	saveData()
 end)
 
@@ -481,11 +487,11 @@ prevBtn.MouseButton1Click:Connect(function() selectSpot(currentIdx - 1) end)
 nextBtn.MouseButton1Click:Connect(function() selectSpot(currentIdx + 1) end)
 
 RunService.RenderStepped:Connect(function()
-	if isPinned and activeSpotPos then
-		moveSpotOnly(activeSpotPos)
+	if isSnappingUnit and activeSpotPos then
+		moveUnitPreviewToPos(activeSpotPos)
 	end
 end)
 
-updatePinUI()
+updateSnapUI()
 rebuildList()
 applyBreaker(isMenuOff)
